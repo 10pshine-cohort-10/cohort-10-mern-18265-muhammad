@@ -1,3 +1,4 @@
+
 const errorMiddleware = (error, req, res, next) => {
     let statusCode = error.statusCode || 500;
     let message = error.message || "Internal Server Error";
@@ -39,6 +40,12 @@ const errorMiddleware = (error, req, res, next) => {
         errors = Object.values(error.errors).map(
             (item) => item.message
         );
+    }
+
+    // Hide unexpected server errors in production
+    if (statusCode >= 500 && process.env.NODE_ENV === "production") {
+        message = "Internal Server Error";
+        errors = [];
     }
 
     res.status(statusCode).json({

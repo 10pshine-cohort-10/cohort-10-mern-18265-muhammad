@@ -1,7 +1,7 @@
 import { asyncHandler } from "../../utils/asyncHandler.js";
 
 
-export const getCurrentUser = asyncHandler(async (req, res) => {
+export const getCurrentUser = asyncHandler((req, res) => {
     res.status(200).json({
         success: true,
         message: "User profile fetched successfully.",
