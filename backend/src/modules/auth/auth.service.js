@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import User from "../../models/User.js";
+import logger from "../../config/logger.js";
 
 import Session from "../../models/Session.js";
 import ApiError from "../../errors/ApiError.js";
@@ -17,6 +18,11 @@ export const registerUser = async ({ name, email, password }) => {
     const hashedPassword = await bcrypt.hash(password, 12);
 
     const user = await User.create({ name,  email,  password: hashedPassword });
+
+    logger.info(
+    { userId: user._id.toString() },
+    "User registered successfully"
+);
 
     return { id: user._id, name: user.name, email: user.email };
 };
@@ -46,6 +52,15 @@ export const loginUser = async ({ email, password }, metadata = {}) => {
     });
 
     const accessToken = generateAccessToken(user._id, session._id);
+
+    logger.info(
+    {
+        userId: user._id.toString(),
+        sessionId: session._id.toString()
+    },
+    "User logged in successfully"
+);
+
 
     return {
         accessToken, refreshToken,
@@ -93,6 +108,15 @@ export const refreshSession = async (refreshToken) => {
 
     const accessToken = generateAccessToken(user._id, session._id);
 
+    logger.info(
+    {
+        userId: user._id.toString(),
+        sessionId: session._id.toString()
+    },
+    "Access token refreshed successfully"
+);
+
+
     return { accessToken, refreshToken: newRefreshToken };
 };
 
@@ -109,4 +133,11 @@ export const logoutSession = async (sessionId) => {
             }
         }
     );
+
+    logger.info(
+    { sessionId: sessionId.toString() },
+    "User logged out successfully"
+);
+
+
 };

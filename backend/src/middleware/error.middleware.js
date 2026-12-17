@@ -1,10 +1,12 @@
 
+import logger from "../config/logger.js";
+
 const errorMiddleware = (error, req, res, next) => {
     let statusCode = error.statusCode || 500;
     let message = error.message || "Internal Server Error";
     let errors = error.errors || [];
 
-    // JWT errors
+    // jwt error
     if (error.name === "JsonWebTokenError") {
         statusCode = 401;
         message = "Invalid token.";
@@ -15,7 +17,7 @@ const errorMiddleware = (error, req, res, next) => {
         message = "Token has expired.";
     }
 
-    // MongoDB duplicate key
+    //  duplicate key erro
     if (error.code === 11000) {
         statusCode = 409;
 
@@ -26,13 +28,12 @@ const errorMiddleware = (error, req, res, next) => {
             : "Resource already exists.";
     }
 
-    // Invalid MongoDB ObjectId
+    // wrong mongo objectid
     if (error.name === "CastError") {
         statusCode = 400;
         message = "Invalid resource id.";
     }
 
-    // Mongoose validation errors
     if (error.name === "ValidationError") {
         statusCode = 400;
         message = "Validation failed.";
@@ -41,8 +42,19 @@ const errorMiddleware = (error, req, res, next) => {
             (item) => item.message
         );
     }
+    const logData = {
+        err: error,
+        method: req.method,
+        url: req.originalUrl,
+        statusCode
+    };
 
-    // Hide unexpected server errors in production
+    if (statusCode >= 500) {
+        logger.error(logData, "Internal server error");
+    } else if (statusCode >= 400) {
+        logger.warn(logData, "Request failed");
+    }
+
     if (statusCode >= 500 && process.env.NODE_ENV === "production") {
         message = "Internal Server Error";
         errors = [];
@@ -52,9 +64,7 @@ const errorMiddleware = (error, req, res, next) => {
         success: false,
         message,
         errors: errors.length ? errors : undefined,
-        stack: process.env.NODE_ENV === "production"
-            ? undefined
-            : error.stack
+        stack: process.env.NODE_ENV === "production" ? undefined : error.stack
     });
 };
 
