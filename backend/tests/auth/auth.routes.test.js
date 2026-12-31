@@ -22,7 +22,13 @@ describe("Auth routes", () => {
         });
     });
 
+    /**
+     * @param {string} path
+     * @param {{ body?: unknown; cookie?: string }} [options]
+     * @returns {Promise<Response>}
+     */
     const post = (path, { body, cookie } = {}) => {
+        /** @type {Record<string, string>} */
         const headers = {};
 
         if (body !== undefined) {
