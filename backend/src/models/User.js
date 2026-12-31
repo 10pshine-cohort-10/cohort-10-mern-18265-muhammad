@@ -17,6 +17,7 @@ const userSchema = new mongoose.Schema(
             unique: true,
             lowercase: true,
             trim: true,
+            maxlength: [254, "Email cannot exceed 254 characters"],
             index: true
         },
 

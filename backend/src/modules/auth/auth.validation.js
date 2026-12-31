@@ -10,6 +10,7 @@ export const registerSchema = z.object({
     email: z
         .string()
         .trim()
+        .max(254, "Email is too long")
         .email("Please provide a valid email")
         .toLowerCase(),
   

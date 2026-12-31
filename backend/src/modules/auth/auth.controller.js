@@ -6,6 +6,11 @@ import { loginSchema } from "./auth.validation.js";
 import { loginUser as loginUserService } from "./auth.service.js";
 import { refreshSession } from "./auth.service.js";
 import { logoutSession } from "./auth.service.js";
+import {
+    getAccessTokenCookieOptions,
+    getRefreshTokenCookieOptions,
+    getClearCookieOptions
+} from "../../utils/cookieOptions.js";
 
 
 export const registerUser = asyncHandler(async (req, res) => {
@@ -38,20 +43,10 @@ export const login = asyncHandler(async (req, res) => {
         ipAddress: req.ip
     });
 
-    res.cookie("accessToken", result.accessToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: 15 * 60 * 1000
-    });
+    res.cookie("accessToken", result.accessToken, getAccessTokenCookieOptions(result.accessToken));
 
 
-    res.cookie("refreshToken", result.refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: 30 * 24 * 60 * 60 * 1000
-    });
+    res.cookie("refreshToken", result.refreshToken, getRefreshTokenCookieOptions());
 
 
     res.status(200).json({
@@ -72,19 +67,13 @@ export const refreshAccessToken = asyncHandler(async (req, res) => {
 
     const result = await refreshSession(refreshToken);
 
-    res.cookie("accessToken", result.accessToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: 15 * 60 * 1000
-    });
+    res.cookie("accessToken", result.accessToken, getAccessTokenCookieOptions(result.accessToken));
 
-    res.cookie("refreshToken", result.refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: 30 * 24 * 60 * 60 * 1000
-    });
+    res.cookie(
+        "refreshToken",
+        result.refreshToken,
+        getRefreshTokenCookieOptions({ expiresAt: result.refreshTokenExpiresAt })
+    );
 
     res.status(200).json({
         success: true, message: "Tokens refreshed successfully."
@@ -93,13 +82,9 @@ export const refreshAccessToken = asyncHandler(async (req, res) => {
 
 
 export const logout = asyncHandler(async (req, res) => {
-    await logoutSession(req.sessionId);
+    await logoutSession(req.cookies.refreshToken);
 
-    const cookieOptions = {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax"
-    };
+    const cookieOptions = getClearCookieOptions();
 
     res.clearCookie("accessToken", cookieOptions);
     res.clearCookie("refreshToken", cookieOptions);

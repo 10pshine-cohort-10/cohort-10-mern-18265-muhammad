@@ -1,8 +1,16 @@
 
 const errorMiddleware = (error, req, res, next) => {
-    let statusCode = error.statusCode || 500;
+    const isDevelopment = process.env.NODE_ENV === "development";
+    let statusCode = error.statusCode || error.status || 500;
     let message = error.message || "Internal Server Error";
     let errors = error.errors || [];
+
+    // Malformed JSON request body
+    if (error.type === "entity.parse.failed") {
+        statusCode = 400;
+        message = "Invalid JSON payload.";
+        errors = [];
+    }
 
     // JWT errors
     if (error.name === "JsonWebTokenError") {
@@ -42,8 +50,8 @@ const errorMiddleware = (error, req, res, next) => {
         );
     }
 
-    // Hide unexpected server errors in production
-    if (statusCode >= 500 && process.env.NODE_ENV === "production") {
+    // Hide unexpected server errors outside development
+    if (statusCode >= 500 && !isDevelopment) {
         message = "Internal Server Error";
         errors = [];
     }
@@ -52,9 +60,9 @@ const errorMiddleware = (error, req, res, next) => {
         success: false,
         message,
         errors: errors.length ? errors : undefined,
-        stack: process.env.NODE_ENV === "production"
-            ? undefined
-            : error.stack
+        stack: isDevelopment
+            ? error.stack
+            : undefined
     });
 };
 
