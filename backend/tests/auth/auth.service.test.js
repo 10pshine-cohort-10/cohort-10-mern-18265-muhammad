@@ -158,6 +158,30 @@ describe("Auth Service - loginUser", () => {
     });
 
 
+    it("should truncate a long user agent to 500 characters and handle missing user agent", async () => {
+        const user = {
+            _id: "user123", name: "Fazeel", email: "fazeel@example.com", password: "hashed"
+        };
+
+        sinon.stub(bcrypt, "compare").resolves(true);
+        sinon.stub(User, "findOne").returns({
+            select: sinon.stub().resolves(user)
+        });
+
+        const createStub = sinon.stub(Session, "create").resolves({ _id: "session123" });
+        const longUserAgent = "a".repeat(501);
+
+        await loginUser(
+            { email: "fazeel@example.com", password: "password123" },
+            { userAgent: longUserAgent, ipAddress: "127.0.0.1" }
+        );
+        await loginUser({ email: "fazeel@example.com", password: "password123" });
+
+        expect(createStub.firstCall.args[0].userAgent).to.equal("a".repeat(500));
+        expect(createStub.secondCall.args[0].userAgent).to.equal(undefined);
+    });
+
+
     it("should reject login if email does not exist without skipping bcrypt comparison", async () => {
         sinon.stub(User, "findOne").returns({
             select: sinon.stub().resolves(null)
@@ -497,6 +521,7 @@ describe("Auth Service - logoutSession", () => {
     });
 
     it("should revoke the session matching the refresh token", async () => {
+        const tokenHash = hashRefreshToken("valid-refresh-token");
         const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({});
 
         await logoutSession("valid-refresh-token");
@@ -505,7 +530,29 @@ describe("Auth Service - logoutSession", () => {
 
         const [filter, updateData] = updateStub.firstCall.args;
 
-        expect(filter.refreshTokenHash).to.equal(hashRefreshToken("valid-refresh-token"));
+        expect(filter.$or).to.deep.equal([
+            { refreshTokenHash: tokenHash },
+            { previousRefreshTokenHashes: tokenHash }
+        ]);
+        expect(filter.revokedAt).to.equal(null);
+        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
+        expect(updateData.$set.revokeReason).to.equal("logout");
+    });
+
+    it("should revoke the session when logging out with a previously rotated token", async () => {
+        const rotatedTokenHash = hashRefreshToken("rotated-refresh-token");
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({});
+
+        await logoutSession("rotated-refresh-token");
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter.$or).to.deep.equal([
+            { refreshTokenHash: rotatedTokenHash },
+            { previousRefreshTokenHashes: rotatedTokenHash }
+        ]);
         expect(filter.revokedAt).to.equal(null);
         expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
         expect(updateData.$set.revokeReason).to.equal("logout");

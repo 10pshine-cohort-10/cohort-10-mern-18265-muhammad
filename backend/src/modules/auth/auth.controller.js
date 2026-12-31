@@ -61,7 +61,7 @@ export const login = asyncHandler(async (req, res) => {
 export const refreshAccessToken = asyncHandler(async (req, res) => {
     const refreshToken = req.cookies.refreshToken;
 
-    if (!refreshToken) {
+    if (typeof refreshToken !== "string" || refreshToken.trim().length === 0) {
         throw new ApiError(401, "Refresh token is missing.");
     }
 
@@ -82,7 +82,11 @@ export const refreshAccessToken = asyncHandler(async (req, res) => {
 
 
 export const logout = asyncHandler(async (req, res) => {
-    await logoutSession(req.cookies.refreshToken);
+    const refreshToken = req.cookies.refreshToken;
+
+    if (typeof refreshToken === "string" && refreshToken.trim().length > 0) {
+        await logoutSession(refreshToken);
+    }
 
     const cookieOptions = getClearCookieOptions();
 

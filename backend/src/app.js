@@ -1,3 +1,4 @@
+// @ts-check
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -30,15 +31,20 @@ app.use(express.json());
 app.use(cookieParser());
 
 
-app.use("/api/auth", authRateLimiter, authRoutes);
+app.use("/api/auth/login", authRateLimiter);
+app.use("/api/auth/register", authRateLimiter);
+app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 
-app.use((req, res) => {
+/** @type {import("express").RequestHandler} */
+const notFoundHandler = (req, res) => {
     res.status(404).json({
         success: false,
         message: "Route not found."
     });
-});
+};
+
+app.use(notFoundHandler);
 
 app.use(errorMiddleware);
 

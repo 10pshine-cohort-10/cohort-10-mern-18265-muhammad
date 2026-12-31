@@ -48,7 +48,9 @@ export const loginUser = async ({ email, password }, metadata = {}) => {
     const session = await Session.create({
         user: user._id,
         refreshTokenHash: hashRefreshToken(refreshToken),
-        expiresAt, userAgent: metadata.userAgent,  ipAddress: metadata.ipAddress
+        expiresAt,
+        userAgent: metadata.userAgent?.slice(0, 500),
+        ipAddress: metadata.ipAddress
     });
 
     const accessToken = generateAccessToken(user._id, session._id);
@@ -74,6 +76,7 @@ const revokeReusedSession = async (tokenHash) => {
 
     const previousTokenHashes = reusedSession.previousRefreshTokenHashes || [];
     const latestHistoricalTokenHash = previousTokenHashes[previousTokenHashes.length - 1];
+    // Only the most recently rotated token gets the grace period; a delayed request with an older token revokes the session.
     const isLatestHistoricalToken = latestHistoricalTokenHash === tokenHash;
 
     const lastUsedAtMs = reusedSession.lastUsedAt
@@ -176,9 +179,15 @@ export const logoutSession = async (refreshToken) => {
         return;
     }
 
+    const tokenHash = hashRefreshToken(refreshToken);
+
     await Session.findOneAndUpdate(
         {
-            refreshTokenHash: hashRefreshToken(refreshToken), revokedAt: null
+            $or: [
+                { refreshTokenHash: tokenHash },
+                { previousRefreshTokenHashes: tokenHash }
+            ],
+            revokedAt: null
         },
         {
             $set: {

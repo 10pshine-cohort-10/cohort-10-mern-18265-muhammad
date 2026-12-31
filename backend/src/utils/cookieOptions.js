@@ -1,8 +1,10 @@
+// @ts-check
 import jwt from "jsonwebtoken";
 import { getRefreshTokenMaxAgeMs } from "../config/auth.js";
 
 const DEFAULT_ACCESS_TOKEN_MAX_AGE_MS = 15 * 60 * 1000;
 
+/** @returns {import("express").CookieOptions} */
 const getBaseCookieOptions = () => ({
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -10,11 +12,16 @@ const getBaseCookieOptions = () => ({
     path: "/"
 });
 
+/**
+ * @param {string} accessToken
+ * @returns {import("express").CookieOptions}
+ */
 export const getAccessTokenCookieOptions = (accessToken) => {
     const decoded = jwt.decode(accessToken);
+    const payload = decoded && typeof decoded === "object" ? decoded : null;
 
-    const maxAge = decoded?.exp && decoded?.iat
-        ? (decoded.exp - decoded.iat) * 1000
+    const maxAge = payload?.exp && payload?.iat
+        ? (payload.exp - payload.iat) * 1000
         : DEFAULT_ACCESS_TOKEN_MAX_AGE_MS;
 
     return {
@@ -23,6 +30,10 @@ export const getAccessTokenCookieOptions = (accessToken) => {
     };
 };
 
+/**
+ * @param {{ expiresAt?: Date | string }} [options]
+ * @returns {import("express").CookieOptions}
+ */
 export const getRefreshTokenCookieOptions = ({ expiresAt } = {}) => {
     let maxAge = getRefreshTokenMaxAgeMs();
 
@@ -40,4 +51,5 @@ export const getRefreshTokenCookieOptions = ({ expiresAt } = {}) => {
     };
 };
 
+/** @returns {import("express").CookieOptions} */
 export const getClearCookieOptions = () => getBaseCookieOptions();
