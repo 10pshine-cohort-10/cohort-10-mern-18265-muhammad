@@ -1,0 +1,569 @@
+
+import { expect } from "chai";
+import sinon from "sinon";
+import bcrypt from "bcryptjs";
+
+import User from "../../src/models/User.js";
+import Session from "../../src/models/Session.js";
+
+import { registerUser, loginUser, refreshSession, logoutSession } from "../../src/modules/auth/auth.service.js";
+import { hashRefreshToken } from "../../src/utils/generateTokens.js";
+
+
+describe("Auth Service - registerUser", () => {
+
+    afterEach(() => {  sinon.restore();  });
+
+    it("should register a new user successfully", async () => {
+        sinon.stub(User, "findOne").resolves(null);
+
+        const createStub = sinon.stub(User, "create").callsFake(
+            async (userData) => ({
+                _id: "user123",
+                name: userData.name, email: userData.email, password: userData.password
+            })
+        );
+
+        const result = await registerUser({
+            name: "Fazeel",
+            email: "fazeel@example.com",
+            password: "password123"
+        });
+
+        expect(result).to.have.property("id", "user123");
+        expect(result).to.have.property("name", "Fazeel");
+        expect(result).to.have.property("email", "fazeel@example.com");
+
+        const savedUser = createStub.firstCall.args[0];
+
+        expect(savedUser.password).to.not.equal("password123");
+
+        const isPasswordHashed = await bcrypt.compare(
+            "password123",
+            savedUser.password
+        );
+
+        expect(isPasswordHashed).to.equal(true);
+    });
+
+
+    it("should reject registration if email already exists", async () => {
+        sinon.stub(User, "findOne").resolves({
+            _id: "existingUser", email: "fazeel@example.com"
+        });
+
+        const createStub = sinon.stub(User, "create");
+
+        let caughtError;
+
+        try {
+            await registerUser({
+                name: "Fazeel", email: "fazeel@example.com",  password: "password123"
+            });
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(409);
+        expect(caughtError.message).to.equal("Email already exists.");
+
+        expect(createStub.called).to.equal(false);
+    });
+
+});
+
+
+describe("Auth Service - loginUser", () => {
+
+    afterEach(() => {
+        sinon.restore();
+    });
+
+
+    it("should login successfully and create a session", async () => {
+        const user = {
+            _id: "user123", name: "Fazeel", email: "fazeel@example.com",
+            password: await bcrypt.hash("password123", 12)
+        };
+
+        sinon.stub(User, "findOne").returns({
+            select: sinon.stub().resolves(user)
+        });
+
+        const createStub = sinon.stub(Session, "create").resolves({ _id: "session123" });
+
+        const result = await loginUser(
+            {  email: "fazeel@example.com", password: "password123" },
+            { userAgent: "Chrome", ipAddress: "127.0.0.1" }
+        );
+
+
+        expect(result.accessToken).to.be.a("string").and.not.empty;
+        expect(result.refreshToken).to.be.a("string").and.not.empty;
+        expect(result.refreshToken).to.have.length(128);
+
+        expect(result.user).to.deep.equal({
+            id: "user123", name: "Fazeel", email: "fazeel@example.com"
+        });
+
+        expect(createStub.calledOnce).to.equal(true);
+
+        const sessionData = createStub.firstCall.args[0];
+
+        expect(sessionData.user).to.equal("user123");
+
+        expect(sessionData.refreshTokenHash).to.be.a("string");
+        expect(sessionData.expiresAt).to.be.instanceOf(Date);
+
+        expect(sessionData.userAgent).to.equal("Chrome");
+        expect(sessionData.ipAddress).to.equal("127.0.0.1");
+    });
+
+
+    it("should use REFRESH_TOKEN_EXPIRES_IN_DAYS for session expiry", async () => {
+        const originalDays = process.env.REFRESH_TOKEN_EXPIRES_IN_DAYS;
+        process.env.REFRESH_TOKEN_EXPIRES_IN_DAYS = "7";
+
+        try {
+            const user = {
+                _id: "user123", name: "Fazeel", email: "fazeel@example.com",
+                password: await bcrypt.hash("password123", 12)
+            };
+
+            sinon.stub(User, "findOne").returns({
+                select: sinon.stub().resolves(user)
+            });
+
+            const createStub = sinon.stub(Session, "create").resolves({ _id: "session123" });
+
+            const before = Date.now();
+            await loginUser({ email: "fazeel@example.com", password: "password123" });
+            const after = Date.now();
+
+            const sessionData = createStub.firstCall.args[0];
+            const expiryMs = 7 * 24 * 60 * 60 * 1000;
+
+            expect(sessionData.expiresAt.getTime()).to.be.within(
+                before + expiryMs - 100,
+                after + expiryMs + 100
+            );
+        } finally {
+            if (originalDays === undefined) {
+                delete process.env.REFRESH_TOKEN_EXPIRES_IN_DAYS;
+            } else {
+                process.env.REFRESH_TOKEN_EXPIRES_IN_DAYS = originalDays;
+            }
+        }
+    });
+
+
+    it("should truncate a long user agent to 500 characters and handle missing user agent", async () => {
+        const user = {
+            _id: "user123", name: "Fazeel", email: "fazeel@example.com", password: "hashed"
+        };
+
+        sinon.stub(bcrypt, "compare").resolves(true);
+        sinon.stub(User, "findOne").returns({
+            select: sinon.stub().resolves(user)
+        });
+
+        const createStub = sinon.stub(Session, "create").resolves({ _id: "session123" });
+        const longUserAgent = "a".repeat(501);
+
+        await loginUser(
+            { email: "fazeel@example.com", password: "password123" },
+            { userAgent: longUserAgent, ipAddress: "127.0.0.1" }
+        );
+        await loginUser({ email: "fazeel@example.com", password: "password123" });
+
+        expect(createStub.firstCall.args[0].userAgent).to.equal("a".repeat(500));
+        expect(createStub.secondCall.args[0].userAgent).to.equal(undefined);
+    });
+
+
+    it("should reject login if email does not exist without skipping bcrypt comparison", async () => {
+        sinon.stub(User, "findOne").returns({
+            select: sinon.stub().resolves(null)
+        });
+
+        const compareStub = sinon.stub(bcrypt, "compare").resolves(false);
+        const createStub = sinon.stub(Session, "create");
+
+        let caughtError;
+
+        try {
+            await loginUser({ email: "unknown@example.com", password: "password123"
+            });
+
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid email or password.");
+
+        expect(compareStub.calledOnce).to.equal(true);
+        expect(createStub.called).to.equal(false);
+    });
+
+
+    it("should reject login if password is incorrect", async () => {
+        const user = {
+            _id: "user123", email: "fazeel@example.com", password: await bcrypt.hash("correct-password", 12)
+        };
+
+        sinon.stub(User, "findOne").returns({
+            select: sinon.stub().resolves(user)
+        });
+
+        const createStub = sinon.stub(Session, "create");
+
+        let caughtError;
+
+        try {
+            await loginUser({
+                email: "fazeel@example.com",
+                password: "wrong-password"
+            });
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid email or password.");
+
+        expect(createStub.called).to.equal(false);
+    });
+
+});
+
+
+
+describe("Auth Service - refreshSession", () => {
+
+    afterEach(() => {
+        sinon.restore();
+    });
+
+    it("should rotate refresh token successfully", async () => {
+        const session = {
+            _id: "session123",  user: "user123"
+        };
+
+        sinon.stub(Session, "findOne").resolves(session);
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
+            _id: "session123",
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000)
+        });
+
+        sinon.stub(User, "findById").resolves({
+            _id: "user123",  name: "Fazeel",  email: "fazeel@example.com"
+        });
+
+        const result = await refreshSession("old-refresh-token");
+
+        expect(result.accessToken).to.be.a("string").and.not.empty;
+        expect(result.refreshToken).to.be.a("string").and.not.empty;
+        expect(result.refreshToken).to.have.length(128);
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData, options] = updateStub.firstCall.args;
+
+        expect(filter.refreshTokenHash).to.equal(hashRefreshToken("old-refresh-token"));
+        expect(updateData.$set.refreshTokenHash).to.be.a("string");
+        expect(updateData.$set.lastUsedAt).to.be.instanceOf(Date);
+        expect(updateData.$push.previousRefreshTokenHashes).to.deep.equal({
+            $each: [hashRefreshToken("old-refresh-token")],
+            $slice: -50
+        });
+        expect(options.returnDocument).to.equal("after");
+        expect(options).to.not.have.property("new");
+    });
+
+
+    it("should reject an invalid or expired refresh token", async () => {
+        const findOneStub = sinon.stub(Session, "findOne");
+        findOneStub.onFirstCall().resolves(null);
+        findOneStub.onSecondCall().returns({
+            select: sinon.stub().resolves(null)
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
+
+        const userLookupStub = sinon.stub(User, "findById");
+
+        let caughtError;
+
+        try {
+            await refreshSession("invalid-refresh-token");
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
+
+        expect(updateStub.called).to.equal(false);
+        expect(userLookupStub.called).to.equal(false);
+    });
+
+
+    it("should detect reuse of a previously rotated token and revoke the session", async () => {
+        const rotatedTokenHash = hashRefreshToken("rotated-refresh-token");
+
+        const findOneStub = sinon.stub(Session, "findOne");
+        findOneStub.onFirstCall().resolves(null);
+        findOneStub.onSecondCall().returns({
+            select: sinon.stub().resolves({
+                _id: "session123",
+                lastUsedAt: new Date(Date.now() - 60 * 1000),
+                previousRefreshTokenHashes: [rotatedTokenHash]
+            })
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
+            _id: "session123"
+        });
+
+        const userLookupStub = sinon.stub(User, "findById");
+
+        let caughtError;
+
+        try {
+            await refreshSession("rotated-refresh-token");
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Refresh token reuse detected. Please login again.");
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter._id).to.equal("session123");
+        expect(filter.previousRefreshTokenHashes).to.equal(rotatedTokenHash);
+        expect(filter.revokedAt).to.equal(null);
+        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
+        expect(updateData.$set.revokeReason).to.equal("reuse_detected");
+        expect(userLookupStub.called).to.equal(false);
+    });
+
+
+    it("should not revoke the session for a recently rotated token within the concurrency grace period", async () => {
+        const recentTokenHash = hashRefreshToken("recently-rotated-refresh-token");
+
+        const findOneStub = sinon.stub(Session, "findOne");
+        findOneStub.onFirstCall().resolves(null);
+        findOneStub.onSecondCall().returns({
+            select: sinon.stub().resolves({
+                _id: "session123",
+                lastUsedAt: new Date(Date.now() - 1000),
+                previousRefreshTokenHashes: [recentTokenHash]
+            })
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
+
+        let caughtError;
+
+        try {
+            await refreshSession("recently-rotated-refresh-token");
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
+        expect(updateStub.called).to.equal(false);
+    });
+
+
+    it("should revoke immediately when an older historical token is replayed during the grace period", async () => {
+        const tokenAHash = hashRefreshToken("token-A");
+        const tokenBHash = hashRefreshToken("token-B");
+
+        const findOneStub = sinon.stub(Session, "findOne");
+        findOneStub.onFirstCall().resolves(null);
+        findOneStub.onSecondCall().returns({
+            select: sinon.stub().resolves({
+                _id: "session123",
+                lastUsedAt: new Date(Date.now() - 1000),
+                previousRefreshTokenHashes: [tokenAHash, tokenBHash]
+            })
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
+            _id: "session123"
+        });
+
+        const userLookupStub = sinon.stub(User, "findById");
+
+        let caughtError;
+
+        try {
+            await refreshSession("token-A");
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Refresh token reuse detected. Please login again.");
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter._id).to.equal("session123");
+        expect(filter.previousRefreshTokenHashes).to.equal(tokenAHash);
+        expect(filter.revokedAt).to.equal(null);
+        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
+        expect(updateData.$set.revokeReason).to.equal("reuse_detected");
+        expect(userLookupStub.called).to.equal(false);
+    });
+
+
+    it("should not revoke the session when another concurrent request already rotated the token", async () => {
+        sinon.stub(Session, "findOne").resolves({
+            _id: "session123", user: "user123"
+        });
+
+        sinon.stub(User, "findById").resolves({
+            _id: "user123", name: "Fazeel", email: "fazeel@example.com"
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
+
+        let caughtError;
+
+        try {
+            await refreshSession("concurrently-used-refresh-token");
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
+        expect(updateStub.calledOnce).to.equal(true);
+    });
+
+
+    it("should not consume a valid refresh token when the user no longer exists", async () => {
+        sinon.stub(Session, "findOne").resolves({
+            _id: "session123", user: "user123"
+        });
+
+        sinon.stub(User, "findById").resolves(null);
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
+
+        let caughtError;
+
+        try {
+            await refreshSession("valid-refresh-token");
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("User no longer exists. Please login again.");
+
+        expect(updateStub.called).to.equal(false);
+    });
+
+
+    it("should not consume a valid refresh token when signing the access token fails", async () => {
+        sinon.stub(Session, "findOne").resolves({
+            _id: "session123", user: "user123"
+        });
+
+        sinon.stub(User, "findById").resolves({
+            _id: "user123", name: "Fazeel", email: "fazeel@example.com"
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
+        const originalSecret = process.env.ACCESS_TOKEN_SECRET;
+        delete process.env.ACCESS_TOKEN_SECRET;
+
+        let caughtError;
+
+        try {
+            await refreshSession("valid-refresh-token");
+        } catch (error) {
+            caughtError = error;
+        } finally {
+            process.env.ACCESS_TOKEN_SECRET = originalSecret;
+        }
+
+        expect(caughtError).to.exist;
+        expect(updateStub.called).to.equal(false);
+    });
+
+});
+
+
+describe("Auth Service - logoutSession", () => {
+
+    afterEach(() => {
+        sinon.restore();
+    });
+
+    it("should revoke the session matching the refresh token", async () => {
+        const tokenHash = hashRefreshToken("valid-refresh-token");
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({});
+
+        await logoutSession("valid-refresh-token");
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter.$or).to.deep.equal([
+            { refreshTokenHash: tokenHash },
+            { previousRefreshTokenHashes: tokenHash }
+        ]);
+        expect(filter.revokedAt).to.equal(null);
+        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
+        expect(updateData.$set.revokeReason).to.equal("logout");
+    });
+
+    it("should revoke the session when logging out with a previously rotated token", async () => {
+        const rotatedTokenHash = hashRefreshToken("rotated-refresh-token");
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({});
+
+        await logoutSession("rotated-refresh-token");
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter.$or).to.deep.equal([
+            { refreshTokenHash: rotatedTokenHash },
+            { previousRefreshTokenHashes: rotatedTokenHash }
+        ]);
+        expect(filter.revokedAt).to.equal(null);
+        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
+        expect(updateData.$set.revokeReason).to.equal("logout");
+    });
+
+    it("should do nothing when no refresh token is provided", async () => {
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
+
+        await logoutSession(undefined);
+
+        expect(updateStub.called).to.equal(false);
+    });
+
+});
