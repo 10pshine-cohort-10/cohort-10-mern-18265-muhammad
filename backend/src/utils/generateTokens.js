@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
+import { getAccessTokenExpiresIn } from "../config/auth.js";
 
 export const generateAccessToken = (userId, sessionId) => {
     return jwt.sign(
@@ -9,7 +10,7 @@ export const generateAccessToken = (userId, sessionId) => {
         },
         process.env.ACCESS_TOKEN_SECRET,
         {
-            expiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN || "15m"
+            expiresIn: getAccessTokenExpiresIn()
         }
     );
 };

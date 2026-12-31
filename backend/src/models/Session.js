@@ -15,6 +15,12 @@ const sessionSchema = new mongoose.Schema(
             select: false
         },
 
+        previousRefreshTokenHashes: {
+            type: [String],
+            default: [],
+            select: false
+        },
+
         expiresAt: {
             type: Date,
             required: true
@@ -63,6 +69,10 @@ sessionSchema.index({ user: 1, revokedAt: 1 });
 sessionSchema.index(
     { refreshTokenHash: 1 },
     { unique: true }
+);
+
+sessionSchema.index(
+    { previousRefreshTokenHashes: 1 }
 );
 
 const Session = mongoose.model("Session", sessionSchema);
