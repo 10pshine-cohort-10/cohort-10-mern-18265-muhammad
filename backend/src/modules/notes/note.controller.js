@@ -1,3 +1,4 @@
+// @ts-check
 
 import {
     createNote,
@@ -9,8 +10,10 @@ import {
 
 import { asyncHandler } from "../../utils/asyncHandler.js";
 
+/** @typedef {import("express").Request & { user: { _id: any } }} NoteRequest */
+
 export const createNoteController = asyncHandler(async (req, res) => {
-    const note = await createNote(req.user._id, req.body);
+    const note = await createNote(/** @type {NoteRequest} */ (req).user._id, req.body);
 
     res.status(201).json({
         success: true,
@@ -20,7 +23,7 @@ export const createNoteController = asyncHandler(async (req, res) => {
 });
 
 export const getAllNotesController = asyncHandler(async (req, res) => {
-    const notes = await getAllNotes(req.user._id);
+    const notes = await getAllNotes(/** @type {NoteRequest} */ (req).user._id);
 
     res.status(200).json({
         success: true,
@@ -29,7 +32,8 @@ export const getAllNotesController = asyncHandler(async (req, res) => {
 });
 
 export const getNoteByIdController = asyncHandler(async (req, res) => {
-    const note = await getNoteById(req.params.id, req.user._id);
+    const noteId = /** @type {string} */ (req.params.id);
+    const note = await getNoteById(noteId, /** @type {NoteRequest} */ (req).user._id);
 
     res.status(200).json({
         success: true,
@@ -38,9 +42,10 @@ export const getNoteByIdController = asyncHandler(async (req, res) => {
 });
 
 export const updateNoteController = asyncHandler(async (req, res) => {
+    const noteId = /** @type {string} */ (req.params.id);
     const note = await updateNote(
-        req.params.id,
-        req.user._id,
+        noteId,
+        /** @type {NoteRequest} */ (req).user._id,
         req.body
     );
 
@@ -52,7 +57,8 @@ export const updateNoteController = asyncHandler(async (req, res) => {
 });
 
 export const deleteNoteController = asyncHandler(async (req, res) => {
-    await deleteNote(req.params.id, req.user._id);
+    const noteId = /** @type {string} */ (req.params.id);
+    await deleteNote(noteId, /** @type {NoteRequest} */ (req).user._id);
 
     res.status(200).json({
         success: true,

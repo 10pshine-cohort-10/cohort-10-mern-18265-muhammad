@@ -1,3 +1,4 @@
+// @ts-check
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { registerSchema } from "./auth.validation.js";
 import { registerUser as registerUserService } from "./auth.service.js";
@@ -5,7 +6,7 @@ import ApiError from "../../errors/ApiError.js";
 import { loginSchema } from "./auth.validation.js";
 import { loginUser as loginUserService } from "./auth.service.js";
 import { refreshSession } from "./auth.service.js";
-import { logoutSession } from "./auth.service.js";
+import { logoutSession, logoutAllSessions } from "./auth.service.js";
 import {
     getAccessTokenCookieOptions,
     getRefreshTokenCookieOptions,
@@ -96,5 +97,21 @@ export const logout = asyncHandler(async (req, res) => {
     res.status(200).json({
         success: true,
         message: "Logout successful."
+    });
+});
+
+export const logoutAll = asyncHandler(async (req, res) => {
+    const authReq = /** @type {import("express").Request & { user: { _id: import("mongoose").Types.ObjectId | string } }} */ (req);
+    const revokedSessions = await logoutAllSessions(authReq.user._id);
+
+    const cookieOptions = getClearCookieOptions();
+
+    res.clearCookie("accessToken", cookieOptions);
+    res.clearCookie("refreshToken", cookieOptions);
+
+    res.status(200).json({
+        success: true,
+        message: "Logged out from all sessions successfully.",
+        data: { revokedSessions }
     });
 });

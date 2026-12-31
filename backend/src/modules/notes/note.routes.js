@@ -1,3 +1,4 @@
+// @ts-check
 import express from "express";
 import {
     createNoteController,
@@ -17,6 +18,10 @@ import ApiError from "../../errors/ApiError.js";
 const router = express.Router();
 
 
+/**
+ * @param {import("zod").ZodType} schema
+ * @returns {import("express").RequestHandler}
+ */
 const validate = (schema) => (req, res, next) => {
     const result = schema.safeParse(req.body);
 

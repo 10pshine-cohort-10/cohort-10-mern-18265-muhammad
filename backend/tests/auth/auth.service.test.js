@@ -1,12 +1,18 @@
-
+// @ts-check
 import { expect } from "chai";
 import sinon from "sinon";
 import bcrypt from "bcryptjs";
 
-import User from "../../src/models/User.js";
-import Session from "../../src/models/Session.js";
+import UserModel from "../../src/models/User.js";
+import SessionModel from "../../src/models/Session.js";
+import logger from "../../src/config/logger.js";
 
-import { registerUser, loginUser, refreshSession, logoutSession } from "../../src/modules/auth/auth.service.js";
+/** @type {any} */
+const User = UserModel;
+/** @type {any} */
+const Session = SessionModel;
+
+import { registerUser, loginUser, refreshSession, logoutSession, logoutAllSessions } from "../../src/modules/auth/auth.service.js";
 import { hashRefreshToken } from "../../src/utils/generateTokens.js";
 
 
@@ -18,6 +24,7 @@ describe("Auth Service - registerUser", () => {
         sinon.stub(User, "findOne").resolves(null);
 
         const createStub = sinon.stub(User, "create").callsFake(
+            /** @param {any} userData */
             async (userData) => ({
                 _id: "user123",
                 name: userData.name, email: userData.email, password: userData.password
@@ -54,7 +61,7 @@ describe("Auth Service - registerUser", () => {
 
         const createStub = sinon.stub(User, "create");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await registerUser({
@@ -190,7 +197,7 @@ describe("Auth Service - loginUser", () => {
         const compareStub = sinon.stub(bcrypt, "compare").resolves(false);
         const createStub = sinon.stub(Session, "create");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await loginUser({ email: "unknown@example.com", password: "password123"
@@ -220,7 +227,7 @@ describe("Auth Service - loginUser", () => {
 
         const createStub = sinon.stub(Session, "create");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await loginUser({
@@ -297,7 +304,7 @@ describe("Auth Service - refreshSession", () => {
 
         const userLookupStub = sinon.stub(User, "findById");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("invalid-refresh-token");
@@ -333,7 +340,7 @@ describe("Auth Service - refreshSession", () => {
 
         const userLookupStub = sinon.stub(User, "findById");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("rotated-refresh-token");
@@ -373,7 +380,7 @@ describe("Auth Service - refreshSession", () => {
 
         const updateStub = sinon.stub(Session, "findOneAndUpdate");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("recently-rotated-refresh-token");
@@ -408,7 +415,7 @@ describe("Auth Service - refreshSession", () => {
 
         const userLookupStub = sinon.stub(User, "findById");
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("token-A");
@@ -444,7 +451,7 @@ describe("Auth Service - refreshSession", () => {
 
         const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("concurrently-used-refresh-token");
@@ -468,7 +475,7 @@ describe("Auth Service - refreshSession", () => {
 
         const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("valid-refresh-token");
@@ -497,7 +504,7 @@ describe("Auth Service - refreshSession", () => {
         const originalSecret = process.env.ACCESS_TOKEN_SECRET;
         delete process.env.ACCESS_TOKEN_SECRET;
 
-        let caughtError;
+        /** @type {any} */ let caughtError;
 
         try {
             await refreshSession("valid-refresh-token");
@@ -522,7 +529,7 @@ describe("Auth Service - logoutSession", () => {
 
     it("should revoke the session matching the refresh token", async () => {
         const tokenHash = hashRefreshToken("valid-refresh-token");
-        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({});
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({ _id: "session123" });
 
         await logoutSession("valid-refresh-token");
 
@@ -541,7 +548,7 @@ describe("Auth Service - logoutSession", () => {
 
     it("should revoke the session when logging out with a previously rotated token", async () => {
         const rotatedTokenHash = hashRefreshToken("rotated-refresh-token");
-        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({});
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({ _id: "session123" });
 
         await logoutSession("rotated-refresh-token");
 
@@ -564,6 +571,60 @@ describe("Auth Service - logoutSession", () => {
         await logoutSession(undefined);
 
         expect(updateStub.called).to.equal(false);
+    });
+
+    it("should not log logout when no session was revoked", async () => {
+        sinon.stub(Session, "findOneAndUpdate").resolves(null);
+        const infoStub = sinon.stub(logger, "info");
+
+        await logoutSession("unknown-refresh-token");
+
+        expect(infoStub.called).to.equal(false);
+    });
+
+    it("should log logout only after a session was actually revoked", async () => {
+        sinon.stub(Session, "findOneAndUpdate").resolves({ _id: "session123" });
+        const infoStub = sinon.stub(logger, "info");
+
+        await logoutSession("valid-refresh-token");
+
+        expect(infoStub.calledOnce).to.equal(true);
+        expect(infoStub.firstCall.args[0]).to.deep.equal({ sessionId: "session123" });
+    });
+
+});
+
+describe("Auth Service - logoutAllSessions", () => {
+
+    afterEach(() => {
+        sinon.restore();
+    });
+
+    it("should revoke all active sessions for the user with the allowed logout reason", async () => {
+        const updateManyStub = sinon.stub(Session, "updateMany").resolves({ modifiedCount: 2 });
+        const infoStub = sinon.stub(logger, "info");
+
+        const revokedCount = await logoutAllSessions("user123");
+
+        expect(revokedCount).to.equal(2);
+        expect(updateManyStub.calledOnce).to.equal(true);
+
+        const [filter, update] = updateManyStub.firstCall.args;
+
+        expect(filter).to.deep.equal({ user: "user123", revokedAt: null });
+        expect(update.$set.revokedAt).to.be.instanceOf(Date);
+        expect(update.$set.revokeReason).to.equal("logout");
+        expect(infoStub.calledOnce).to.equal(true);
+    });
+
+    it("should not log when the user has no active sessions", async () => {
+        sinon.stub(Session, "updateMany").resolves({ modifiedCount: 0 });
+        const infoStub = sinon.stub(logger, "info");
+
+        const revokedCount = await logoutAllSessions("user123");
+
+        expect(revokedCount).to.equal(0);
+        expect(infoStub.called).to.equal(false);
     });
 
 });

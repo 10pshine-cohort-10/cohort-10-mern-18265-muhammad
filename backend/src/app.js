@@ -37,6 +37,11 @@ app.use(cookieParser());
 app.use(pinoHttp({
     logger,
 
+    /**
+     * @param {import("node:http").IncomingMessage} req
+     * @param {import("node:http").ServerResponse} res
+     * @param {Error} [error]
+     */
     customLogLevel: (req, res, error) => {
         if (error || res.statusCode >= 500) return "error";
         if (res.statusCode >= 400) return "warn";
@@ -44,11 +49,13 @@ app.use(pinoHttp({
     },
 
     serializers: {
+        /** @param {import("express").Request & { remoteAddress?: string }} req */
         req: (req) => ({
             method: req.method,
             url: req.url,
             remoteAddress: req.remoteAddress
         }),
+        /** @param {import("express").Response} res */
         res: (res) => ({
             statusCode: res.statusCode
         })

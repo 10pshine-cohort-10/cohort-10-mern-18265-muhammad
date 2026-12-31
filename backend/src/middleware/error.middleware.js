@@ -1,6 +1,24 @@
-
+// @ts-check
 import logger from "../config/logger.js";
 
+/**
+ * @param {unknown} error
+ * @returns {string | undefined}
+ */
+const getStackFrames = (error) => {
+    if (!(error instanceof Error) || typeof error.stack !== "string") {
+        return undefined;
+    }
+
+    const frames = error.stack
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("at "));
+
+    return frames.length ? frames.join("\n") : undefined;
+};
+
+/** @type {import("express").ErrorRequestHandler} */
 const errorMiddleware = (error, req, res, next) => {
     const isDevelopment = process.env.NODE_ENV === "development";
     let statusCode = error.statusCode || error.status || 500;
@@ -50,11 +68,13 @@ const errorMiddleware = (error, req, res, next) => {
             (item) => item.message
         );
     }
+
     const logData = {
-        err: error,
         method: req.method,
         url: req.originalUrl,
-        statusCode
+        statusCode,
+        errorName: error.name || "Error",
+        stack: getStackFrames(error)
     };
 
     if (statusCode >= 500) {

@@ -1,4 +1,4 @@
-
+// @ts-check
 import pino from "pino";
 
 const isDevelopment = process.env.NODE_ENV !== "production";

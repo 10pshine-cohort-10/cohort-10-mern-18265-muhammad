@@ -1,3 +1,4 @@
+// @ts-check
 import bcrypt from "bcryptjs";
 import User from "../../models/User.js";
 import logger from "../../config/logger.js";
@@ -13,6 +14,10 @@ const REFRESH_TOKEN_REUSE_GRACE_MS = 10 * 1000;
 
 
 
+/**
+ * @param {{ name: string; email: string; password: string }} input
+ * @returns {Promise<{ id: any; name: string; email: string }>}
+ */
 export const registerUser = async ({ name, email, password }) => {
     const existingUser = await User.findOne({ email });
 
@@ -33,6 +38,11 @@ export const registerUser = async ({ name, email, password }) => {
 };
 
 
+/**
+ * @param {{ email: string; password: string }} credentials
+ * @param {{ userAgent?: string; ipAddress?: string }} [metadata]
+ * @returns {Promise<{ accessToken: string; refreshToken: string; user: { id: any; name: string; email: string } }>}
+ */
 export const loginUser = async ({ email, password }, metadata = {}) => {
     const user = await User.findOne({ email }).select("+password");
 
@@ -79,6 +89,10 @@ export const loginUser = async ({ email, password }, metadata = {}) => {
 
 };
 
+/**
+ * @param {string} tokenHash
+ * @returns {Promise<boolean>}
+ */
 const revokeReusedSession = async (tokenHash) => {
     const reusedSession = await Session.findOne({
         previousRefreshTokenHashes: tokenHash,
@@ -124,6 +138,10 @@ const revokeReusedSession = async (tokenHash) => {
 };
 
 
+/**
+ * @param {string} refreshToken
+ * @returns {Promise<{ accessToken: string; refreshToken: string; refreshTokenExpiresAt: Date }>}
+ */
 export const refreshSession = async (refreshToken) => {
     const oldTokenHash = hashRefreshToken(refreshToken);
 
@@ -197,6 +215,10 @@ export const refreshSession = async (refreshToken) => {
 
 
 
+/**
+ * @param {string | undefined} refreshToken
+ * @returns {Promise<void>}
+ */
 export const logoutSession = async (refreshToken) => {
     if (!refreshToken) {
         return;
@@ -219,8 +241,43 @@ export const logoutSession = async (refreshToken) => {
         }
     );
 
-    logger.info(
-        { sessionId: revokedSession?._id?.toString() },
-        "User logged out successfully"
+    if (revokedSession) {
+        logger.info(
+            { sessionId: revokedSession._id.toString() },
+            "User logged out successfully"
+        );
+    }
+};
+
+/**
+ * @param {string | import("mongoose").Types.ObjectId} userId
+ * @returns {Promise<number>}
+ */
+export const logoutAllSessions = async (userId) => {
+    const result = await Session.updateMany(
+        {
+            user: userId,
+            revokedAt: null
+        },
+        {
+            $set: {
+                revokedAt: new Date(),
+                revokeReason: "logout"
+            }
+        }
     );
+
+    const revokedCount = result.modifiedCount ?? 0;
+
+    if (revokedCount > 0) {
+        logger.info(
+            {
+                userId: userId.toString(),
+                revokedCount
+            },
+            "All user sessions logged out successfully"
+        );
+    }
+
+    return revokedCount;
 };

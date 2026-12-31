@@ -1,18 +1,17 @@
 {
   "compilerOptions": {
     "allowJs": true,
-    "checkJs": false,
+    "checkJs": true,
     "noEmit": true,
     "strict": true,
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node", "mocha"]
   },
   "include": [
-    "src/app.js",
-    "src/config/auth.js",
-    "src/utils/cookieOptions.js"
+    "src/**/*.js",
+    "tests/**/*.js"
   ]
 }

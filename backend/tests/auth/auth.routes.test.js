@@ -1,31 +1,50 @@
+// @ts-check
 import { expect } from "chai";
+import sinon from "sinon";
 import app from "../../src/app.js";
+import logger from "../../src/config/logger.js";
+import SessionModel from "../../src/models/Session.js";
+import UserModel from "../../src/models/User.js";
+import { generateAccessToken } from "../../src/utils/generateTokens.js";
+
+/** @type {any} */
+const Session = SessionModel;
+/** @type {any} */
+const User = UserModel;
 
 describe("Auth routes", () => {
 
+    /** @type {import("node:http").Server} */
     let server;
+    /** @type {string} */
     let baseUrl;
 
     before(async () => {
         await new Promise((resolve) => {
             server = app.listen(0, () => {
                 const address = server.address();
-                baseUrl = `http://127.0.0.1:${address.port}`;
-                resolve();
+                const port = address && typeof address === "object" ? address.port : 0;
+                baseUrl = `http://127.0.0.1:${port}`;
+                resolve(undefined);
             });
         });
     });
 
     after(async () => {
         await new Promise((resolve, reject) => {
-            server.close((error) => error ? reject(error) : resolve());
+            server.close((error) => error ? reject(error) : resolve(undefined));
         });
     });
 
-    const post = (path, { body, cookie } = {}) => {
+    /**
+     * @param {string} path
+     * @param {{ body?: unknown; cookie?: string; rawBody?: string }} [options]
+     */
+    const post = (path, { body, cookie, rawBody } = {}) => {
+        /** @type {Record<string, string>} */
         const headers = {};
 
-        if (body !== undefined) {
+        if (body !== undefined || rawBody !== undefined) {
             headers["content-type"] = "application/json";
         }
 
@@ -36,7 +55,11 @@ describe("Auth routes", () => {
         return fetch(`${baseUrl}${path}`, {
             method: "POST",
             headers,
-            body: body !== undefined ? JSON.stringify(body) : undefined
+            body: rawBody !== undefined
+                ? rawBody
+                : body !== undefined
+                    ? JSON.stringify(body)
+                    : undefined
         });
     };
 
@@ -68,11 +91,90 @@ describe("Auth routes", () => {
         expect(setCookies.join("; ")).to.include("refreshToken=;");
     });
 
+    it("should return 400 for malformed login JSON without logging the password", async () => {
+        const warnStub = sinon.stub(logger, "warn");
+        const password = "super-secret-password";
+
+        try {
+            const response = await post("/api/auth/login", {
+                rawBody: `{"email":"user@example.com","password":"${password}"`
+            });
+
+            expect(response.status).to.equal(400);
+            expect(await response.json()).to.include({
+                success: false,
+                message: "Invalid JSON payload."
+            });
+
+            expect(warnStub.called).to.equal(true);
+
+            const logData = /** @type {Record<string, any>} */ (warnStub.firstCall.args[0]);
+            const serializedLogs = JSON.stringify(warnStub.args);
+
+            expect(serializedLogs).to.not.include(password);
+            expect(serializedLogs).to.not.include('"body"');
+            expect(logData).to.have.all.keys("method", "url", "statusCode", "errorName", "stack");
+            expect(logData.errorName).to.equal("SyntaxError");
+            expect(logData.stack).to.be.a("string").and.include("at ");
+        } finally {
+            warnStub.restore();
+        }
+    });
+
+    it("should revoke all sessions for an authenticated logout-all request", async () => {
+        const accessToken = generateAccessToken("507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012");
+
+        sinon.stub(Session, "findOne").resolves({ _id: "session123" });
+        sinon.stub(User, "findById").resolves({
+            _id: "user123",
+            name: "Fazeel",
+            email: "fazeel@example.com"
+        });
+        const updateManyStub = sinon.stub(Session, "updateMany").resolves({ modifiedCount: 3 });
+
+        try {
+            const response = await post("/api/auth/logout-all", {
+                cookie: `accessToken=${accessToken}`
+            });
+
+            expect(response.status).to.equal(200);
+            expect(await response.json()).to.include({
+                success: true,
+                message: "Logged out from all sessions successfully."
+            });
+
+            expect(updateManyStub.calledOnce).to.equal(true);
+
+            const [filter, update] = updateManyStub.firstCall.args;
+
+            expect(filter).to.deep.equal({ user: "user123", revokedAt: null });
+            expect(update.$set.revokedAt).to.be.instanceOf(Date);
+            expect(update.$set.revokeReason).to.equal("logout");
+
+            const setCookies = response.headers.getSetCookie();
+            expect(setCookies.join("; ")).to.include("accessToken=;");
+            expect(setCookies.join("; ")).to.include("refreshToken=;");
+        } finally {
+            sinon.restore();
+        }
+    });
+
+    it("should require authentication for logout-all", async () => {
+        const response = await post("/api/auth/logout-all");
+
+        expect(response.status).to.equal(401);
+    });
+
     it("should not block logout or refresh after the login rate limit is hit", async () => {
-        for (let attempt = 0; attempt < 20; attempt += 1) {
+        for (let attempt = 0; attempt < 25; attempt += 1) {
             const response = await post("/api/auth/login", {
                 body: { email: "not-an-email", password: "x" }
             });
+
+            if (response.status === 429) {
+                break;
+            }
+
             expect(response.status).to.equal(400);
         }
 

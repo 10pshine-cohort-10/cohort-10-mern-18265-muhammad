@@ -1,8 +1,11 @@
-
+// @ts-check
 import { expect } from "chai";
 import sinon from "sinon";
 
-import Note from "../../src/models/Note.js";
+import NoteModel from "../../src/models/Note.js";
+
+/** @type {any} */
+const Note = NoteModel;
 import {
     createNote,
     getAllNotes,
@@ -91,7 +94,7 @@ describe("Notes Service", () => {
         it("should reject access if the note belongs to another user or does not exist", async () => {
             sinon.stub(Note, "findOne").resolves(null);
 
-            let caughtError;
+            /** @type {any} */ let caughtError;
 
             try {
                 await getNoteById(noteId, userId);
@@ -107,7 +110,7 @@ describe("Notes Service", () => {
         it("should reject an invalid note ID", async () => {
             const findStub = sinon.stub(Note, "findOne");
 
-            let caughtError;
+            /** @type {any} */ let caughtError;
 
             try {
                 await getNoteById("invalid-id", userId);
@@ -160,7 +163,7 @@ describe("Notes Service", () => {
         it("should reject updating another user's note", async () => {
             sinon.stub(Note, "findOneAndUpdate").resolves(null);
 
-            let caughtError;
+            /** @type {any} */ let caughtError;
 
             try {
                 await updateNote(noteId, userId, {
@@ -201,7 +204,7 @@ describe("Notes Service", () => {
         it("should reject deleting another user's note", async () => {
             sinon.stub(Note, "findOneAndDelete").resolves(null);
 
-            let caughtError;
+            /** @type {any} */ let caughtError;
 
             try {
                 await deleteNote(noteId, userId);
