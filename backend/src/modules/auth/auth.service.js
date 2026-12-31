@@ -1,15 +1,20 @@
 // @ts-check
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 import User from "../../models/User.js";
 import logger from "../../config/logger.js";
 
 import Session from "../../models/Session.js";
 import ApiError from "../../errors/ApiError.js";
-import { generateAccessToken, generateRefreshToken, hashRefreshToken } from "../../utils/generateTokens.js";
+import {
+    generateAccessToken,
+    generateRefreshToken,
+    hashRefreshToken,
+    verifyRefreshToken
+} from "../../utils/generateTokens.js";
 import { getRefreshTokenMaxAgeMs } from "../../config/auth.js";
 
 const DUMMY_PASSWORD_HASH = "$2b$12$G3ZJzpa6QENeFwxq9VUZ7eSdnND3chGJuBIXS82ci8MC8xg/Hj.dC";
-const MAX_PREVIOUS_REFRESH_TOKEN_HASHES = 50;
 const REFRESH_TOKEN_REUSE_GRACE_MS = 10 * 1000;
 
 
@@ -57,11 +62,13 @@ export const loginUser = async ({ email, password }, metadata = {}) => {
         throw new ApiError(401, "Invalid email or password.");
     }
 
-    const refreshToken = generateRefreshToken();
+    const sessionId = new mongoose.Types.ObjectId();
+    const refreshToken = generateRefreshToken(sessionId);
 
     const expiresAt = new Date(Date.now() + getRefreshTokenMaxAgeMs());
 
-    const session = await Session.create({
+    await Session.create({
+        _id: sessionId,
         user: user._id,
         refreshTokenHash: hashRefreshToken(refreshToken),
         expiresAt,
@@ -69,12 +76,12 @@ export const loginUser = async ({ email, password }, metadata = {}) => {
         ipAddress: metadata.ipAddress
     });
 
-    const accessToken = generateAccessToken(user._id, session._id);
+    const accessToken = generateAccessToken(user._id, sessionId);
 
     logger.info(
     {
         userId: user._id.toString(),
-        sessionId: session._id.toString()
+        sessionId: sessionId.toString()
     },
     "User logged in successfully"
 );
@@ -90,71 +97,56 @@ export const loginUser = async ({ email, password }, metadata = {}) => {
 };
 
 /**
- * @param {string} tokenHash
- * @returns {Promise<boolean>}
- */
-const revokeReusedSession = async (tokenHash) => {
-    const reusedSession = await Session.findOne({
-        previousRefreshTokenHashes: tokenHash,
-        revokedAt: null
-    }).select("+previousRefreshTokenHashes");
-
-    if (!reusedSession) {
-        return false;
-    }
-
-    const previousTokenHashes = reusedSession.previousRefreshTokenHashes || [];
-    const latestHistoricalTokenHash = previousTokenHashes[previousTokenHashes.length - 1];
-    // Only the most recently rotated token gets the grace period; a delayed request with an older token revokes the session.
-    const isLatestHistoricalToken = latestHistoricalTokenHash === tokenHash;
-
-    const lastUsedAtMs = reusedSession.lastUsedAt
-        ? new Date(reusedSession.lastUsedAt).getTime()
-        : 0;
-
-    const isRecentRotation = isLatestHistoricalToken &&
-        Number.isFinite(lastUsedAtMs) &&
-        Date.now() - lastUsedAtMs < REFRESH_TOKEN_REUSE_GRACE_MS;
-
-    if (isRecentRotation) {
-        return false;
-    }
-
-    const revokedSession = await Session.findOneAndUpdate(
-        {
-            _id: reusedSession._id,
-            previousRefreshTokenHashes: tokenHash,
-            revokedAt: null
-        },
-        {
-            $set: {
-                revokedAt: new Date(),
-                revokeReason: "reuse_detected"
-            }
-        }
-    );
-
-    return Boolean(revokedSession);
-};
-
-
-/**
  * @param {string} refreshToken
  * @returns {Promise<{ accessToken: string; refreshToken: string; refreshTokenExpiresAt: Date }>}
  */
 export const refreshSession = async (refreshToken) => {
-    const oldTokenHash = hashRefreshToken(refreshToken);
+    const verifiedToken = verifyRefreshToken(refreshToken);
+
+    if (!verifiedToken) {
+        throw new ApiError(401, "Invalid or expired refresh token. Please login again.");
+    }
+
+    const { sessionId, tokenHash } = verifiedToken;
 
     const session = await Session.findOne({
-        refreshTokenHash: oldTokenHash,
+        _id: sessionId,
         revokedAt: null,
         expiresAt: { $gt: new Date() }
-    });
+    }).select("+refreshTokenHash +previousRefreshTokenHashes");
 
     if (!session) {
-        const reusedSession = await revokeReusedSession(oldTokenHash);
+        throw new ApiError(401, "Invalid or expired refresh token. Please login again.");
+    }
 
-        if (reusedSession) {
+    if (session.refreshTokenHash !== tokenHash) {
+        const previousTokenHashes = session.previousRefreshTokenHashes || [];
+        const latestHistoricalTokenHash = previousTokenHashes[previousTokenHashes.length - 1];
+        // Only the most recently rotated token gets the grace period; an older token revokes the session.
+        const isLatestHistoricalToken = latestHistoricalTokenHash === tokenHash;
+
+        const lastUsedAtMs = session.lastUsedAt
+            ? new Date(session.lastUsedAt).getTime()
+            : 0;
+
+        const isRecentRotation = isLatestHistoricalToken &&
+            Number.isFinite(lastUsedAtMs) &&
+            Date.now() - lastUsedAtMs < REFRESH_TOKEN_REUSE_GRACE_MS;
+
+        if (!isRecentRotation) {
+            await Session.findOneAndUpdate(
+                {
+                    _id: session._id,
+                    revokedAt: null
+                },
+                {
+                    $set: {
+                        revokedAt: new Date(),
+                        revokeReason: "reuse_detected"
+                    }
+                }
+            );
+
             throw new ApiError(401, "Refresh token reuse detected. Please login again.");
         }
 
@@ -168,25 +160,21 @@ export const refreshSession = async (refreshToken) => {
     }
 
     const accessToken = generateAccessToken(user._id, session._id);
-    const newRefreshToken = generateRefreshToken();
+    const newRefreshToken = generateRefreshToken(session._id);
     const newTokenHash = hashRefreshToken(newRefreshToken);
 
     const rotatedSession = await Session.findOneAndUpdate(
         {
             _id: session._id,
-            refreshTokenHash: oldTokenHash,
+            refreshTokenHash: tokenHash,
             revokedAt: null,
             expiresAt: { $gt: new Date() }
         },
         {
             $set: {
-                refreshTokenHash: newTokenHash, lastUsedAt: new Date()
-            },
-            $push: {
-                previousRefreshTokenHashes: {
-                    $each: [oldTokenHash],
-                    $slice: -MAX_PREVIOUS_REFRESH_TOKEN_HASHES
-                }
+                refreshTokenHash: newTokenHash,
+                previousRefreshTokenHashes: [tokenHash],
+                lastUsedAt: new Date()
             }
         },
         {
@@ -224,14 +212,15 @@ export const logoutSession = async (refreshToken) => {
         return;
     }
 
-    const tokenHash = hashRefreshToken(refreshToken);
+    const verifiedToken = verifyRefreshToken(refreshToken);
+
+    if (!verifiedToken) {
+        return;
+    }
 
     const revokedSession = await Session.findOneAndUpdate(
         {
-            $or: [
-                { refreshTokenHash: tokenHash },
-                { previousRefreshTokenHashes: tokenHash }
-            ],
+            _id: verifiedToken.sessionId,
             revokedAt: null
         },
         {

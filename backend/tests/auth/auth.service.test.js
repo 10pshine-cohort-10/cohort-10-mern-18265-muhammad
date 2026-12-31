@@ -2,6 +2,7 @@
 import { expect } from "chai";
 import sinon from "sinon";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 
 import UserModel from "../../src/models/User.js";
 import SessionModel from "../../src/models/Session.js";
@@ -13,7 +14,7 @@ const User = UserModel;
 const Session = SessionModel;
 
 import { registerUser, loginUser, refreshSession, logoutSession, logoutAllSessions } from "../../src/modules/auth/auth.service.js";
-import { hashRefreshToken } from "../../src/utils/generateTokens.js";
+import { generateRefreshToken, hashRefreshToken, verifyRefreshToken } from "../../src/utils/generateTokens.js";
 
 
 describe("Auth Service - registerUser", () => {
@@ -88,7 +89,7 @@ describe("Auth Service - loginUser", () => {
     });
 
 
-    it("should login successfully and create a session", async () => {
+    it("should login successfully and create a session with a signed refresh token", async () => {
         const user = {
             _id: "user123", name: "Fazeel", email: "fazeel@example.com",
             password: await bcrypt.hash("password123", 12)
@@ -108,7 +109,6 @@ describe("Auth Service - loginUser", () => {
 
         expect(result.accessToken).to.be.a("string").and.not.empty;
         expect(result.refreshToken).to.be.a("string").and.not.empty;
-        expect(result.refreshToken).to.have.length(128);
 
         expect(result.user).to.deep.equal({
             id: "user123", name: "Fazeel", email: "fazeel@example.com"
@@ -118,10 +118,16 @@ describe("Auth Service - loginUser", () => {
 
         const sessionData = createStub.firstCall.args[0];
 
+        expect(sessionData._id).to.be.instanceOf(mongoose.Types.ObjectId);
         expect(sessionData.user).to.equal("user123");
 
-        expect(sessionData.refreshTokenHash).to.be.a("string");
+        expect(sessionData.refreshTokenHash).to.equal(hashRefreshToken(result.refreshToken));
         expect(sessionData.expiresAt).to.be.instanceOf(Date);
+
+        const verifiedToken = verifyRefreshToken(result.refreshToken);
+        expect(verifiedToken).to.not.equal(null);
+        expect(verifiedToken?.sessionId).to.equal(sessionData._id.toString());
+        expect(verifiedToken?.tokenHash).to.equal(sessionData.refreshTokenHash);
 
         expect(sessionData.userAgent).to.equal("Chrome");
         expect(sessionData.ipAddress).to.equal("127.0.0.1");
@@ -255,15 +261,23 @@ describe("Auth Service - refreshSession", () => {
         sinon.restore();
     });
 
-    it("should rotate refresh token successfully", async () => {
-        const session = {
-            _id: "session123",  user: "user123"
-        };
+    it("should rotate refresh token successfully and keep only the previous hash", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const oldRefreshToken = generateRefreshToken(sessionId);
+        const oldTokenHash = hashRefreshToken(oldRefreshToken);
 
-        sinon.stub(Session, "findOne").resolves(session);
+        const selectStub = sinon.stub().resolves({
+            _id: sessionId,
+            user: "user123",
+            refreshTokenHash: oldTokenHash,
+            previousRefreshTokenHashes: []
+        });
+        const findOneStub = sinon.stub(Session, "findOne").returns({
+            select: selectStub
+        });
 
         const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
-            _id: "session123",
+            _id: sessionId,
             expiresAt: new Date(Date.now() + 60 * 60 * 1000)
         });
 
@@ -271,37 +285,45 @@ describe("Auth Service - refreshSession", () => {
             _id: "user123",  name: "Fazeel",  email: "fazeel@example.com"
         });
 
-        const result = await refreshSession("old-refresh-token");
+        const result = await refreshSession(oldRefreshToken);
 
         expect(result.accessToken).to.be.a("string").and.not.empty;
         expect(result.refreshToken).to.be.a("string").and.not.empty;
-        expect(result.refreshToken).to.have.length(128);
+
+        const verifiedNewToken = verifyRefreshToken(result.refreshToken);
+        expect(verifiedNewToken).to.not.equal(null);
+        expect(verifiedNewToken?.sessionId).to.equal(sessionId);
+        expect(result.refreshToken.split(".")).to.have.length(3);
+
+        expect(findOneStub.calledOnce).to.equal(true);
+
+        const [findFilter] = findOneStub.firstCall.args;
+
+        expect(findFilter._id).to.equal(sessionId);
+        expect(findFilter.revokedAt).to.equal(null);
+        expect(findFilter.expiresAt).to.have.property("$gt");
+        expect(selectStub.calledOnceWithExactly("+refreshTokenHash +previousRefreshTokenHashes")).to.equal(true);
 
         expect(updateStub.calledOnce).to.equal(true);
 
         const [filter, updateData, options] = updateStub.firstCall.args;
 
-        expect(filter.refreshTokenHash).to.equal(hashRefreshToken("old-refresh-token"));
-        expect(updateData.$set.refreshTokenHash).to.be.a("string");
+        expect(filter._id).to.equal(sessionId);
+        expect(filter.refreshTokenHash).to.equal(oldTokenHash);
+        expect(filter.revokedAt).to.equal(null);
+        expect(filter.expiresAt).to.have.property("$gt");
+        expect(updateData.$set.refreshTokenHash).to.equal(hashRefreshToken(result.refreshToken));
+        expect(updateData.$set.previousRefreshTokenHashes).to.deep.equal([oldTokenHash]);
         expect(updateData.$set.lastUsedAt).to.be.instanceOf(Date);
-        expect(updateData.$push.previousRefreshTokenHashes).to.deep.equal({
-            $each: [hashRefreshToken("old-refresh-token")],
-            $slice: -50
-        });
+        expect(updateData).to.not.have.property("$push");
         expect(options.returnDocument).to.equal("after");
         expect(options).to.not.have.property("new");
     });
 
 
-    it("should reject an invalid or expired refresh token", async () => {
+    it("should reject a malformed refresh token before any DB operation", async () => {
         const findOneStub = sinon.stub(Session, "findOne");
-        findOneStub.onFirstCall().resolves(null);
-        findOneStub.onSecondCall().returns({
-            select: sinon.stub().resolves(null)
-        });
-
-        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves(null);
-
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
         const userLookupStub = sinon.stub(User, "findById");
 
         /** @type {any} */ let caughtError;
@@ -316,74 +338,26 @@ describe("Auth Service - refreshSession", () => {
         expect(caughtError.statusCode).to.equal(401);
         expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
 
+        expect(findOneStub.called).to.equal(false);
         expect(updateStub.called).to.equal(false);
         expect(userLookupStub.called).to.equal(false);
     });
 
 
-    it("should detect reuse of a previously rotated token and revoke the session", async () => {
-        const rotatedTokenHash = hashRefreshToken("rotated-refresh-token");
+    it("should reject a validly signed token for a missing session without writing", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
 
-        const findOneStub = sinon.stub(Session, "findOne");
-        findOneStub.onFirstCall().resolves(null);
-        findOneStub.onSecondCall().returns({
-            select: sinon.stub().resolves({
-                _id: "session123",
-                lastUsedAt: new Date(Date.now() - 60 * 1000),
-                previousRefreshTokenHashes: [rotatedTokenHash]
-            })
+        sinon.stub(Session, "findOne").returns({
+            select: sinon.stub().resolves(null)
         });
-
-        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
-            _id: "session123"
-        });
-
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
         const userLookupStub = sinon.stub(User, "findById");
 
         /** @type {any} */ let caughtError;
 
         try {
-            await refreshSession("rotated-refresh-token");
-        } catch (error) {
-            caughtError = error;
-        }
-
-        expect(caughtError).to.exist;
-        expect(caughtError.statusCode).to.equal(401);
-        expect(caughtError.message).to.equal("Refresh token reuse detected. Please login again.");
-
-        expect(updateStub.calledOnce).to.equal(true);
-
-        const [filter, updateData] = updateStub.firstCall.args;
-
-        expect(filter._id).to.equal("session123");
-        expect(filter.previousRefreshTokenHashes).to.equal(rotatedTokenHash);
-        expect(filter.revokedAt).to.equal(null);
-        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
-        expect(updateData.$set.revokeReason).to.equal("reuse_detected");
-        expect(userLookupStub.called).to.equal(false);
-    });
-
-
-    it("should not revoke the session for a recently rotated token within the concurrency grace period", async () => {
-        const recentTokenHash = hashRefreshToken("recently-rotated-refresh-token");
-
-        const findOneStub = sinon.stub(Session, "findOne");
-        findOneStub.onFirstCall().resolves(null);
-        findOneStub.onSecondCall().returns({
-            select: sinon.stub().resolves({
-                _id: "session123",
-                lastUsedAt: new Date(Date.now() - 1000),
-                previousRefreshTokenHashes: [recentTokenHash]
-            })
-        });
-
-        const updateStub = sinon.stub(Session, "findOneAndUpdate");
-
-        /** @type {any} */ let caughtError;
-
-        try {
-            await refreshSession("recently-rotated-refresh-token");
+            await refreshSession(refreshToken);
         } catch (error) {
             caughtError = error;
         }
@@ -392,25 +366,61 @@ describe("Auth Service - refreshSession", () => {
         expect(caughtError.statusCode).to.equal(401);
         expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
         expect(updateStub.called).to.equal(false);
+        expect(userLookupStub.called).to.equal(false);
     });
 
 
-    it("should revoke immediately when an older historical token is replayed during the grace period", async () => {
-        const tokenAHash = hashRefreshToken("token-A");
-        const tokenBHash = hashRefreshToken("token-B");
+    it("should reject a tampered signature without revoking any session", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+        const replacementChar = refreshToken.endsWith("a") ? "b" : "a";
+        const tamperedToken = `${refreshToken.slice(0, -1)}${replacementChar}`;
 
         const findOneStub = sinon.stub(Session, "findOne");
-        findOneStub.onFirstCall().resolves(null);
-        findOneStub.onSecondCall().returns({
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
+        const userLookupStub = sinon.stub(User, "findById");
+
+        /** @type {any} */ let caughtError;
+
+        try {
+            await refreshSession(tamperedToken);
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
+        expect(findOneStub.called).to.equal(false);
+        expect(updateStub.called).to.equal(false);
+        expect(userLookupStub.called).to.equal(false);
+    });
+
+
+    it("should revoke the session when an older token more than 51 rotations old is replayed", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const tokens = [generateRefreshToken(sessionId)];
+
+        for (let rotation = 0; rotation < 52; rotation += 1) {
+            tokens.push(generateRefreshToken(sessionId));
+        }
+
+        const oldToken = tokens[0];
+        const currentToken = tokens[tokens.length - 1];
+        const previousToken = tokens[tokens.length - 2];
+
+        sinon.stub(Session, "findOne").returns({
             select: sinon.stub().resolves({
-                _id: "session123",
-                lastUsedAt: new Date(Date.now() - 1000),
-                previousRefreshTokenHashes: [tokenAHash, tokenBHash]
+                _id: sessionId,
+                user: "user123",
+                refreshTokenHash: hashRefreshToken(currentToken),
+                previousRefreshTokenHashes: [hashRefreshToken(previousToken)],
+                lastUsedAt: new Date(Date.now() - 1000)
             })
         });
 
         const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
-            _id: "session123"
+            _id: sessionId
         });
 
         const userLookupStub = sinon.stub(User, "findById");
@@ -418,7 +428,7 @@ describe("Auth Service - refreshSession", () => {
         /** @type {any} */ let caughtError;
 
         try {
-            await refreshSession("token-A");
+            await refreshSession(oldToken);
         } catch (error) {
             caughtError = error;
         }
@@ -431,8 +441,86 @@ describe("Auth Service - refreshSession", () => {
 
         const [filter, updateData] = updateStub.firstCall.args;
 
-        expect(filter._id).to.equal("session123");
-        expect(filter.previousRefreshTokenHashes).to.equal(tokenAHash);
+        expect(filter._id).to.equal(sessionId);
+        expect(filter.revokedAt).to.equal(null);
+        expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
+        expect(updateData.$set.revokeReason).to.equal("reuse_detected");
+        expect(userLookupStub.called).to.equal(false);
+    });
+
+
+    it("should not revoke the session for the immediately previous token within the concurrency grace period", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const previousToken = generateRefreshToken(sessionId);
+        const currentToken = generateRefreshToken(sessionId);
+
+        sinon.stub(Session, "findOne").returns({
+            select: sinon.stub().resolves({
+                _id: sessionId,
+                user: "user123",
+                refreshTokenHash: hashRefreshToken(currentToken),
+                previousRefreshTokenHashes: [hashRefreshToken(previousToken)],
+                lastUsedAt: new Date(Date.now() - 1000)
+            })
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
+        const userLookupStub = sinon.stub(User, "findById");
+
+        /** @type {any} */ let caughtError;
+
+        try {
+            await refreshSession(previousToken);
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
+        expect(updateStub.called).to.equal(false);
+        expect(userLookupStub.called).to.equal(false);
+    });
+
+
+    it("should revoke the session when the immediately previous token is replayed after the grace period", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const previousToken = generateRefreshToken(sessionId);
+        const currentToken = generateRefreshToken(sessionId);
+
+        sinon.stub(Session, "findOne").returns({
+            select: sinon.stub().resolves({
+                _id: sessionId,
+                user: "user123",
+                refreshTokenHash: hashRefreshToken(currentToken),
+                previousRefreshTokenHashes: [hashRefreshToken(previousToken)],
+                lastUsedAt: new Date(Date.now() - 60 * 1000)
+            })
+        });
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({
+            _id: sessionId
+        });
+
+        const userLookupStub = sinon.stub(User, "findById");
+
+        /** @type {any} */ let caughtError;
+
+        try {
+            await refreshSession(previousToken);
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.exist;
+        expect(caughtError.statusCode).to.equal(401);
+        expect(caughtError.message).to.equal("Refresh token reuse detected. Please login again.");
+
+        expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter._id).to.equal(sessionId);
         expect(filter.revokedAt).to.equal(null);
         expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
         expect(updateData.$set.revokeReason).to.equal("reuse_detected");
@@ -441,8 +529,17 @@ describe("Auth Service - refreshSession", () => {
 
 
     it("should not revoke the session when another concurrent request already rotated the token", async () => {
-        sinon.stub(Session, "findOne").resolves({
-            _id: "session123", user: "user123"
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+        const tokenHash = hashRefreshToken(refreshToken);
+
+        sinon.stub(Session, "findOne").returns({
+            select: sinon.stub().resolves({
+                _id: sessionId,
+                user: "user123",
+                refreshTokenHash: tokenHash,
+                previousRefreshTokenHashes: []
+            })
         });
 
         sinon.stub(User, "findById").resolves({
@@ -454,7 +551,7 @@ describe("Auth Service - refreshSession", () => {
         /** @type {any} */ let caughtError;
 
         try {
-            await refreshSession("concurrently-used-refresh-token");
+            await refreshSession(refreshToken);
         } catch (error) {
             caughtError = error;
         }
@@ -463,12 +560,26 @@ describe("Auth Service - refreshSession", () => {
         expect(caughtError.statusCode).to.equal(401);
         expect(caughtError.message).to.equal("Invalid or expired refresh token. Please login again.");
         expect(updateStub.calledOnce).to.equal(true);
+
+        const [filter, updateData] = updateStub.firstCall.args;
+
+        expect(filter.refreshTokenHash).to.equal(tokenHash);
+        expect(updateData.$set).to.not.have.property("revokedAt");
+        expect(updateData.$set).to.not.have.property("revokeReason");
     });
 
 
     it("should not consume a valid refresh token when the user no longer exists", async () => {
-        sinon.stub(Session, "findOne").resolves({
-            _id: "session123", user: "user123"
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+
+        sinon.stub(Session, "findOne").returns({
+            select: sinon.stub().resolves({
+                _id: sessionId,
+                user: "user123",
+                refreshTokenHash: hashRefreshToken(refreshToken),
+                previousRefreshTokenHashes: []
+            })
         });
 
         sinon.stub(User, "findById").resolves(null);
@@ -478,7 +589,7 @@ describe("Auth Service - refreshSession", () => {
         /** @type {any} */ let caughtError;
 
         try {
-            await refreshSession("valid-refresh-token");
+            await refreshSession(refreshToken);
         } catch (error) {
             caughtError = error;
         }
@@ -492,8 +603,16 @@ describe("Auth Service - refreshSession", () => {
 
 
     it("should not consume a valid refresh token when signing the access token fails", async () => {
-        sinon.stub(Session, "findOne").resolves({
-            _id: "session123", user: "user123"
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+
+        sinon.stub(Session, "findOne").returns({
+            select: sinon.stub().resolves({
+                _id: sessionId,
+                user: "user123",
+                refreshTokenHash: hashRefreshToken(refreshToken),
+                previousRefreshTokenHashes: []
+            })
         });
 
         sinon.stub(User, "findById").resolves({
@@ -507,7 +626,7 @@ describe("Auth Service - refreshSession", () => {
         /** @type {any} */ let caughtError;
 
         try {
-            await refreshSession("valid-refresh-token");
+            await refreshSession(refreshToken);
         } catch (error) {
             caughtError = error;
         } finally {
@@ -527,42 +646,55 @@ describe("Auth Service - logoutSession", () => {
         sinon.restore();
     });
 
-    it("should revoke the session matching the refresh token", async () => {
-        const tokenHash = hashRefreshToken("valid-refresh-token");
-        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({ _id: "session123" });
+    it("should revoke the session using the verified session ID", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({ _id: sessionId });
 
-        await logoutSession("valid-refresh-token");
+        await logoutSession(refreshToken);
 
         expect(updateStub.calledOnce).to.equal(true);
 
         const [filter, updateData] = updateStub.firstCall.args;
 
-        expect(filter.$or).to.deep.equal([
-            { refreshTokenHash: tokenHash },
-            { previousRefreshTokenHashes: tokenHash }
-        ]);
-        expect(filter.revokedAt).to.equal(null);
+        expect(filter).to.deep.equal({ _id: sessionId, revokedAt: null });
         expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
         expect(updateData.$set.revokeReason).to.equal("logout");
     });
 
-    it("should revoke the session when logging out with a previously rotated token", async () => {
-        const rotatedTokenHash = hashRefreshToken("rotated-refresh-token");
-        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({ _id: "session123" });
+    it("should revoke the session with a token more than 51 rotations old", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const staleToken = generateRefreshToken(sessionId);
 
-        await logoutSession("rotated-refresh-token");
+        for (let rotation = 0; rotation < 52; rotation += 1) {
+            generateRefreshToken(sessionId);
+        }
+
+        const updateStub = sinon.stub(Session, "findOneAndUpdate").resolves({ _id: sessionId });
+
+        await logoutSession(staleToken);
 
         expect(updateStub.calledOnce).to.equal(true);
 
         const [filter, updateData] = updateStub.firstCall.args;
 
-        expect(filter.$or).to.deep.equal([
-            { refreshTokenHash: rotatedTokenHash },
-            { previousRefreshTokenHashes: rotatedTokenHash }
-        ]);
-        expect(filter.revokedAt).to.equal(null);
+        expect(filter).to.deep.equal({ _id: sessionId, revokedAt: null });
         expect(updateData.$set.revokedAt).to.be.instanceOf(Date);
         expect(updateData.$set.revokeReason).to.equal("logout");
+    });
+
+    it("should reject a tampered logout token without writing to the database", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+        const replacementChar = refreshToken.endsWith("a") ? "b" : "a";
+        const tamperedToken = `${refreshToken.slice(0, -1)}${replacementChar}`;
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
+        const infoStub = sinon.stub(logger, "info");
+
+        await logoutSession(tamperedToken);
+
+        expect(updateStub.called).to.equal(false);
+        expect(infoStub.called).to.equal(false);
     });
 
     it("should do nothing when no refresh token is provided", async () => {
@@ -573,23 +705,35 @@ describe("Auth Service - logoutSession", () => {
         expect(updateStub.called).to.equal(false);
     });
 
+    it("should do nothing for a malformed refresh token", async () => {
+        const updateStub = sinon.stub(Session, "findOneAndUpdate");
+
+        await logoutSession("unknown-refresh-token");
+
+        expect(updateStub.called).to.equal(false);
+    });
+
     it("should not log logout when no session was revoked", async () => {
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
         sinon.stub(Session, "findOneAndUpdate").resolves(null);
         const infoStub = sinon.stub(logger, "info");
 
-        await logoutSession("unknown-refresh-token");
+        await logoutSession(refreshToken);
 
         expect(infoStub.called).to.equal(false);
     });
 
     it("should log logout only after a session was actually revoked", async () => {
-        sinon.stub(Session, "findOneAndUpdate").resolves({ _id: "session123" });
+        const sessionId = new mongoose.Types.ObjectId().toString();
+        const refreshToken = generateRefreshToken(sessionId);
+        sinon.stub(Session, "findOneAndUpdate").resolves({ _id: sessionId });
         const infoStub = sinon.stub(logger, "info");
 
-        await logoutSession("valid-refresh-token");
+        await logoutSession(refreshToken);
 
         expect(infoStub.calledOnce).to.equal(true);
-        expect(infoStub.firstCall.args[0]).to.deep.equal({ sessionId: "session123" });
+        expect(infoStub.firstCall.args[0]).to.deep.equal({ sessionId });
     });
 
 });

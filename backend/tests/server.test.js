@@ -8,10 +8,12 @@ describe("Server startup", () => {
 
     const originalNodeEnv = process.env.NODE_ENV;
     const originalSecret = process.env.ACCESS_TOKEN_SECRET;
+    const originalRefreshSecret = process.env.REFRESH_TOKEN_SECRET;
 
     beforeEach(() => {
         process.env.NODE_ENV = "test";
         process.env.ACCESS_TOKEN_SECRET = "test-only-secret";
+        process.env.REFRESH_TOKEN_SECRET = "test-only-refresh-secret";
     });
 
     afterEach(() => {
@@ -27,6 +29,12 @@ describe("Server startup", () => {
             delete process.env.ACCESS_TOKEN_SECRET;
         } else {
             process.env.ACCESS_TOKEN_SECRET = originalSecret;
+        }
+
+        if (originalRefreshSecret === undefined) {
+            delete process.env.REFRESH_TOKEN_SECRET;
+        } else {
+            process.env.REFRESH_TOKEN_SECRET = originalRefreshSecret;
         }
     });
 
@@ -87,6 +95,34 @@ describe("Server startup", () => {
         expect(caughtError).to.equal(listenError);
         expect(logStub.called).to.equal(false);
         expect(disconnectStub.calledOnce).to.equal(true);
+    });
+
+    it("should fail startup when REFRESH_TOKEN_SECRET is missing", async () => {
+        delete process.env.REFRESH_TOKEN_SECRET;
+
+        const connectStub = sinon.stub().resolves();
+        const disconnectStub = sinon.stub().resolves();
+
+        let caughtError;
+
+        try {
+            await startServer({
+                port: 5000,
+                connect: connectStub,
+                disconnect: disconnectStub,
+                listen: () => /** @type {any} */ (new EventEmitter()),
+                log: sinon.stub()
+            });
+        } catch (error) {
+            caughtError = error;
+        }
+
+        expect(caughtError).to.be.instanceOf(Error);
+        expect(/** @type {Error} */ (caughtError).message).to.equal(
+            "REFRESH_TOKEN_SECRET is missing or empty."
+        );
+        expect(connectStub.called).to.equal(false);
+        expect(disconnectStub.called).to.equal(false);
     });
 
     it("should fail startup when NODE_ENV is not development, test, or production", async () => {

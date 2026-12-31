@@ -35,6 +35,10 @@ export const startServer = async (options = {}) => {
         throw new Error("ACCESS_TOKEN_SECRET is missing or empty.");
     }
 
+    if (!process.env.REFRESH_TOKEN_SECRET?.trim()) {
+        throw new Error("REFRESH_TOKEN_SECRET is missing or empty.");
+    }
+
     if (!process.env.NODE_ENV || !VALID_NODE_ENVS.has(process.env.NODE_ENV)) {
         throw new Error("NODE_ENV must be development, test, or production.");
     }
