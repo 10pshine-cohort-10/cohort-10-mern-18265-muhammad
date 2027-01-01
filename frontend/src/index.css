@@ -1,0 +1,66 @@
+
+@import "tailwindcss";
+
+@theme {
+  /* Bayaaz color palette */
+  --color-parchment: #f6f1e7;
+  --color-ivory: #fffdf9;
+  --color-linen: #efe7d8;
+
+  --color-ink: #2b2118;
+  --color-sepia: #6b5b4e;
+
+  --color-burgundy: #7a2e3a;
+  --color-brass: #b08a48;
+
+  --color-paper-border: #e0d4c0;
+  --color-paper-line: #e8dec8;
+
+  /* Category colors */
+  --color-khayal-bg: #e8ecef;
+  --color-khayal-text: #3a5160;
+
+  --color-yaadein-bg: #f4eae1;
+  --color-yaadein-text: #7c4d32;
+
+  --color-roznamcha-bg: #eaece3;
+  --color-roznamcha-text: #46583e;
+
+  --color-shayari-bg: #f3e6e9;
+  --color-shayari-text: #7a2e3a;
+
+  /* Typography */
+  --font-sans: "Inter", sans-serif;
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-serif: "Lora", Georgia, serif;
+  --font-urdu: "Noto Nastaliq Urdu", serif;
+
+  /* UI styling */
+  --radius-card: 0.75rem;
+  --radius-btn: 0.5rem;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-parchment);
+    color: var(--color-ink);
+  }
+}
+
+/* Urdu text */
+.urdu-text {
+  font-family: var(--font-urdu);
+  direction: rtl;
+  line-height: 2.2;
+}
+
+/* Ruled paper editor */
+.paper-lined {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 31px,
+    var(--color-paper-line) 31px,
+    var(--color-paper-line) 32px
+  );
+}
