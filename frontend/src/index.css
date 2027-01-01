@@ -40,6 +40,13 @@
   --radius-btn: 0.5rem;
 }
 
+@layer base {
+  body {
+    background-color: var(--color-parchment);
+    color: var(--color-ink);
+  }
+}
+
 /* Urdu text */
 .urdu-text {
   font-family: var(--font-urdu);
